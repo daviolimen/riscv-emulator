@@ -10,3 +10,6 @@ Checks: >
   misc-*,
   -misc-include-cleaner,
 WarningsAsErrors: ''
+CheckOptions:
+  # `inst & 0x7f` is fine; still flag signed values (e.g. promoted uint8_t) in bitwise ops.
+  bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true

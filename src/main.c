@@ -34,7 +34,7 @@ static void cpuExecute(cpu_t *cpu, uint32_t inst) {
 
     switch (opcode) {
     case 0x13:;
-        uint32_t imm = (inst & 0xfff00000) >> 20;
+        int64_t imm = (int32_t)inst >> 20;
         cpu->regs[rd] = cpu->regs[rs1] + imm;
         break;
     case 0x33:
