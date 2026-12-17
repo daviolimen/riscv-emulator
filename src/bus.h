@@ -6,9 +6,10 @@
 #include <stdint.h>
 
 static const uint64_t DRAM_BASE = 0x80000000;
+static const uint64_t DRAM_SIZE = (uint64_t)1024 * 1024 * 128; // 128MiB
 
 typedef struct bus_t {
-    dram_t *dram;
+    dram_t dram;
 } bus_t;
 
 Status_t busInit(bus_t *bus, uint8_t *code, size_t size);
