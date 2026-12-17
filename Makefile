@@ -25,7 +25,14 @@ SUITES       ?= rv64ui
 # Only -p- (physical memory) tests; -v- need Sv39 (milestone 5) and newlib.
 P_TESTS      := $(foreach s,$(SUITES),$($(s)_p_tests))
 
-.PHONY: all debug test riscv-tests clean
+# Hand-written asm tests (tests/asm/X.s) -> raw binaries (build/asm/X.bin), no ELF loader needed.
+# BIN_BASE must match the address where the emulator places the .bin in memory.
+ASM_DIR   := tests/asm
+ASM_BUILD := build/asm
+BIN_BASE  ?= 0x0
+ASM_BINS  := $(patsubst $(ASM_DIR)/%.s,$(ASM_BUILD)/%.bin,$(wildcard $(ASM_DIR)/*.s))
+
+.PHONY: all debug test riscv-tests asm clean
 
 all: $(BIN)
 
@@ -38,8 +45,22 @@ $(BIN): $(OBJS)
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD):
+$(BUILD) $(ASM_BUILD):
 	mkdir -p $@
+
+asm: $(ASM_BINS)
+
+# -march=rv64i: the toolchain default (rv64gc) silently emits 16-bit compressed instructions.
+$(ASM_BUILD)/%.elf: $(ASM_DIR)/%.s | $(ASM_BUILD)
+	$(RISCV_PREFIX)gcc -march=rv64i -mabi=lp64 -nostdlib -nostartfiles \
+		-Wl,-Ttext=$(BIN_BASE) -Wl,-e,$(BIN_BASE) -Wl,--no-warn-rwx-segments -o $@ $<
+
+# Keep the ELF and a disassembly next to the .bin, for objdump/gdb comparisons.
+$(ASM_BUILD)/%.bin: $(ASM_BUILD)/%.elf
+	$(RISCV_PREFIX)objcopy -O binary $< $@
+	$(RISCV_PREFIX)objdump -d $< > $(ASM_BUILD)/$*.dump
+
+.PRECIOUS: $(ASM_BUILD)/%.elf
 
 riscv-tests:
 	@command -v $(RISCV_PREFIX)gcc >/dev/null || \

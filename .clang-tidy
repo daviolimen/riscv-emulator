@@ -1,0 +1,12 @@
+# Lint run by clangd in the editor. Focus: real bugs (sign/narrowing, UB), not style
+
+Checks: >
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  performance-*,
+  portability-*,
+  misc-*,
+  -misc-include-cleaner,
+WarningsAsErrors: ''
