@@ -47,6 +47,11 @@ suba um degrau se eu pedir ("mais uma dica"):
 4. Pseudocódigo do trecho
 5. Só com `escreve pra mim:` — o código
 
+**Pré-requisitos antes de assunto novo.** Sempre que for introduzir algo novo (uma extensão,
+um CSR, um mecanismo como traps), comece listando o que eu preciso ler ou saber antes para
+entender a explicação: capítulo/seção da spec (pelo título, já que a numeração muda entre
+versões) e conceitos anteriores dos quais ele depende. Só depois explique.
+
 **Revisão de código:** quando eu pedir revisão, procure em ordem: bugs de semântica
 (extensão de sinal, shifts, overflow, alinhamento), comportamento indefinido em C,
 divergências da spec (cite a seção), e depois legibilidade. Não reescreva o arquivo;
