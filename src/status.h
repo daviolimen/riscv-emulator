@@ -7,6 +7,7 @@ typedef enum Status_t {
     OUT_OF_BOUNDS_ERR,
     ALLOCATION_ERR,
     BIG_CODE_ERR,
+    INVALID_ADDR_ERR
 } Status_t;
 
 #endif

@@ -2,7 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const uint64_t DRAM_BASE = 0x80000000;
 static const uint64_t DRAM_SIZE = (uint64_t)1024 * 1024 * 128;
 
 Status_t dramInit(dram_t *dram, uint8_t *code, size_t size) {

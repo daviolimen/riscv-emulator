@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+const uint64_t DRAM_BASE = 0x80000000;
+
 typedef struct dram_t {
     uint8_t *dram;
 } dram_t;
