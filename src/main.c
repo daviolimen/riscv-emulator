@@ -4,61 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const uint64_t DRAM_SIZE = (uint64_t)(1024 * 1024 * 128);
-
-typedef struct cpu_t {
-    uint64_t regs[32];
-    uint64_t pc;
-    uint8_t *dram;
-} cpu_t;
-
-static void cpuInit(cpu_t *cpu, uint8_t *code) {
-    memset(cpu->regs, 0, sizeof(cpu->regs));
-    cpu->regs[2] = DRAM_SIZE;
-    cpu->pc = 0;
-    cpu->dram = code;
-}
-
-static uint32_t cpuFetch(cpu_t *cpu) {
-    return cpu->dram[cpu->pc] | (cpu->dram[cpu->pc + 1] << 8) | (cpu->dram[cpu->pc + 2] << 16) |
-           (cpu->dram[cpu->pc + 3] << 24);
-}
-
-static void cpuExecute(cpu_t *cpu, uint32_t inst) {
-    uint8_t opcode = inst & 0x7f;
-    uint8_t rd = (inst >> 7) & 0x1f;
-    uint8_t rs1 = (inst >> 15) & 0x1f;
-    uint8_t rs2 = (inst >> 20) & 0x1f;
-
-    cpu->regs[0] = 0;
-
-    switch (opcode) {
-    case 0x13:;
-        int64_t imm = (int32_t)inst >> 20;
-        cpu->regs[rd] = cpu->regs[rs1] + imm;
-        break;
-    case 0x33:
-        cpu->regs[rd] = cpu->regs[rs1] + cpu->regs[rs2];
-        break;
-    default:
-        printf("Not implemented yet: opcode %x", opcode);
-        break;
-    }
-}
-
-static void cpuDumpRegisters(cpu_t *cpu) {
-    char *abi[] = {
-        "zero", " ra ", " sp ", " gp ", " tp ", " t0 ", " t1 ", " t2 ", " s0 ", " s1 ", " a0 ",
-        " a1 ", " a2 ", " a3 ", " a4 ", " a5 ", " a6 ", " a7 ", " s2 ", " s3 ", " s4 ", " s5 ",
-        " s6 ", " s7 ", " s8 ", " s9 ", " s10", " s11", " t3 ", " t4 ", " t5 ", " t6 ",
-    };
-
-    for (int i = 0; i < 32; i += 4) {
-        printf("x%02d(%s)=%#18lx x%02d(%s)=%#18lx x%02d(%s)=%#18lx x%02d(%s)=%#18lx\n", i, abi[i],
-               cpu->regs[i], i + 1, abi[i + 1], cpu->regs[i + 1], i + 2, abi[i + 2],
-               cpu->regs[i + 2], i + 3, abi[i + 3], cpu->regs[i + 3]);
-    }
-}
+#include "cpu.h"
 
 int main(int argc, char **argv) {
     if (argc != 2) {
@@ -69,36 +15,63 @@ int main(int argc, char **argv) {
     FILE *file = fopen(argv[1], "rb");
     if (file == NULL) {
         perror("Error opening file");
-        return 1;
+        return -1;
     }
 
     if (fseek(file, 0, SEEK_END) != 0) {
         perror("Error on fseek");
-        return 1;
+        return -1;
     }
 
     long size = ftell(file);
 
+    if (size == -1) {
+        perror("Error on ftell");
+        return -1;
+    }
+
     if (fseek(file, 0, SEEK_SET) != 0) {
         perror("Error on fseek");
-        return 1;
+        return -1;
     }
 
     uint8_t *code = (uint8_t *)malloc(size);
-    if (fread(code, 1, size, file) != (size_t)size) {
-        perror("Error on fread");
-        return 1;
+    if (code == NULL) {
+        perror("Error on malloc");
+        return -1;
     }
 
-    cpu_t cpu;
-    cpuInit(&cpu, code);
+    if (fread(code, 1, size, file) != (size_t)size) {
+        perror("Error on fread");
+        return -1;
+    }
+    fclose(file);
 
-    while (cpu.pc < (uint64_t)size) {
-        uint32_t inst = cpuFetch(&cpu);
+    cpu_t cpu;
+    Status_t st = cpuInit(&cpu, code, size);
+    if (st != SUCCESS) {
+        return st;
+    }
+    free(code);
+
+    for (;;) {
+        uint32_t inst;
+        st = cpuFetch(&inst, &cpu);
+        if (st != SUCCESS)
+            break;
+
         cpu.pc += 4;
-        cpuExecute(&cpu, inst);
+
+        st = cpuExecute(&cpu, inst);
+        if (st != SUCCESS)
+            break;
+
+        // temporary solution for halting
+        if (cpu.pc == 0)
+            break;
     }
 
     cpuDumpRegisters(&cpu);
-    return 0;
+    cpuFree(&cpu);
+    return st;
 }
