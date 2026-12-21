@@ -2,11 +2,12 @@
 #include <stdio.h>
 #include <string.h>
 
-Status_t cpuInit(cpu_t *cpu, uint8_t *code, uint64_t size) {
+Status_t cpuInit(cpu_t *cpu, bus_t *bus) {
+    cpu->bus = bus;
     memset(cpu->regs, 0, sizeof(cpu->regs));
     cpu->regs[2] = DRAM_BASE + DRAM_SIZE;
     cpu->pc = DRAM_BASE;
-    return busInit(&cpu->bus, code, size);
+    return busInit(cpu->bus);
 }
 
 void cpuDumpRegisters(cpu_t *cpu) {
@@ -24,16 +25,16 @@ void cpuDumpRegisters(cpu_t *cpu) {
 }
 
 Status_t cpuLoad(uint64_t *dest, cpu_t *cpu, uint64_t addr, uint8_t size) {
-    return busLoad(dest, &cpu->bus, addr, size);
+    return busLoad(dest, cpu->bus, addr, size);
 }
 
 Status_t cpuStore(cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t value) {
-    return busStore(&cpu->bus, addr, size, value);
+    return busStore(cpu->bus, addr, size, value);
 }
 
 Status_t cpuFetch(uint32_t *inst, cpu_t *cpu) {
     uint64_t tmp;
-    Status_t st = busLoad(&tmp, &cpu->bus, cpu->pc, 4);
+    Status_t st = busLoad(&tmp, cpu->bus, cpu->pc, 4);
     if (st != SUCCESS)
         return st;
     *inst = tmp;
@@ -68,6 +69,8 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
             cpu->regs[rd] = (tmp ^ mask) - mask;
         }
         return st;
+    case 0x0f: // fence is no-op for now
+        break;
     case 0x13:
         imm = ((int64_t)(int32_t)(inst & 0xfff00000)) >> 20;
         uint8_t shamt = imm & 0x3f;
@@ -295,6 +298,8 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
               ((inst >> 9) & 0x800) | ((inst >> 20) & 0x7fe);
         cpu->pc = cpu->pc + imm - 4;
         break;
+    case 0x73: // ecall and ebreak (no-op for now)
+        break;
     default:
         printf("Invalid instruction: opcode %#x\n", opcode);
         return INVALID_INSTRUCTION_ERR;
@@ -302,4 +307,4 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
     return SUCCESS;
 }
 
-void cpuFree(cpu_t *cpu) { busFree(&cpu->bus); }
+void cpuFree(cpu_t *cpu) { busFree(cpu->bus); }

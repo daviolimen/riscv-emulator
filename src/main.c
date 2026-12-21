@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "elf.h"
 
 int main(int argc, char **argv) {
     if (argc != 2) {
@@ -35,24 +36,31 @@ int main(int argc, char **argv) {
         return -1;
     }
 
-    uint8_t *code = (uint8_t *)malloc(size);
-    if (code == NULL) {
+    uint8_t *buf = (uint8_t *)malloc(size);
+    if (buf == NULL) {
         perror("Error on malloc");
         return -1;
     }
 
-    if (fread(code, 1, size, file) != (size_t)size) {
+    if (fread(buf, 1, size, file) != (size_t)size) {
         perror("Error on fread");
         return -1;
     }
     fclose(file);
 
+    bus_t bus;
+    Status_t st = busInit(&bus);
+
     cpu_t cpu;
-    Status_t st = cpuInit(&cpu, code, size);
+    st = cpuInit(&cpu, &bus);
     if (st != SUCCESS) {
         return st;
     }
-    free(code);
+
+    st = elfLoad(cpu.bus, buf, size, &cpu.pc);
+    if (st != SUCCESS)
+        return st;
+    free(buf);
 
     for (;;) {
         uint32_t inst;
