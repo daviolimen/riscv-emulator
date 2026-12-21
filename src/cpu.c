@@ -6,6 +6,7 @@ Status_t cpuInit(Cpu_t *cpu, Bus_t *bus) {
     memset(cpu->regs, 0, sizeof(cpu->regs));
     cpu->regs[2] = DRAM_BASE + DRAM_SIZE;
     cpu->bus = bus;
+    cpu->reservation.valid = false;
     csrInit(&cpu->csr);
     return busInit(cpu->bus);
 }
@@ -148,7 +149,104 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
         if (funct3 > 3)
             return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         if (cpuStore(cpu, addr, 1 << funct3, cpu->regs[rs2]) != SUCCESS)
-            return (Exception_t){EXC_STORE_ACCESS_FAULT, addr};
+            return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+        break;
+    case 0x2f:; // atomic
+        uint8_t funct5 = funct7 >> 2;
+        switch (funct5) {
+        case 0x0:
+        case 0x1:
+        case 0x2:
+        case 0x3:
+        case 0x4:
+        case 0x8:
+        case 0xc:
+        case 0x10:
+        case 0x14:
+        case 0x18:
+        case 0x1c:
+            break;
+        default:
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        }
+
+        uint8_t size;
+        if (funct3 == 2)
+            size = 4;
+        else if (funct3 == 3)
+            size = 8;
+        else
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+
+        addr = cpu->regs[rs1];
+
+        if (((addr & (size - 1)) != 0) && (funct5 != 0x2)) {
+            return (Exception_t){EXC_STORE_AMO_ADDR_MISALIGNED, addr};
+        }
+
+        if (funct5 == 0x2) {
+            if (rs2 != 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if ((addr & (size - 1)) != 0)
+                return (Exception_t){EXC_LOAD_ADDR_MISALIGNED, addr};
+            if (cpuLoad(&tmp, cpu, addr, size) != SUCCESS)
+                return (Exception_t){EXC_LOAD_ACCESS_FAULT, addr};
+            if (size == 4)
+                tmp = (int64_t)(int32_t)tmp;
+            cpu->reservation.valid = true;
+            cpu->reservation.addr = addr;
+            cpu->regs[rd] = tmp;
+        } else if (funct5 == 0x3) {
+            if (cpu->reservation.valid && cpu->reservation.addr == addr) {
+                if (cpuStore(cpu, addr, size, cpu->regs[rs2]) != SUCCESS)
+                    return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+                cpu->regs[rd] = 0;
+            } else
+                cpu->regs[rd] = 1;
+            cpu->reservation.valid = false;
+        } else {
+            if (cpuLoad(&tmp, cpu, addr, size) != SUCCESS)
+                return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+            uint64_t src = cpu->regs[rs2];
+            if (size == 4) {
+                tmp = (int64_t)(int32_t)tmp;
+                src = (int64_t)(int32_t)src;
+            }
+            uint64_t res = 0;
+            switch (funct5) {
+            case 0x0: // AMOADD
+                res = tmp + src;
+                break;
+            case 0x1: // AMOSWAP
+                res = src;
+                break;
+            case 0x4: // AMOXOR
+                res = tmp ^ src;
+                break;
+            case 0x8: // AMOOR
+                res = tmp | src;
+                break;
+            case 0xc: // AMOAND
+                res = tmp & src;
+                break;
+            case 0x10: // AMOMIN
+                res = ((int64_t)tmp < (int64_t)src) ? tmp : src;
+                break;
+            case 0x14: // AMOMAX
+                res = ((int64_t)tmp > (int64_t)src) ? tmp : src;
+                break;
+            case 0x18: // AMOMINU
+                res = (tmp < src) ? tmp : src;
+                break;
+            case 0x1c: // AMOMAXU
+                res = (tmp > src) ? tmp : src;
+                break;
+            default:; // already checked for illegal instructions
+            }
+            if (cpuStore(cpu, addr, size, res) != SUCCESS)
+                return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+            cpu->regs[rd] = tmp;
+        }
         break;
     case 0x33:
         shamt = (cpu->regs[rs2] & 0x3f);
@@ -296,7 +394,8 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
                 else if ((int32_t)cpu->regs[rs1] == INT32_MIN && (int32_t)cpu->regs[rs2] == -1)
                     cpu->regs[rd] = 0;
                 else
-                    cpu->regs[rd] = (int64_t)((int32_t)cpu->regs[rs1]) % ((int32_t)cpu->regs[rs2]);
+                    cpu->regs[rd] =
+                        (int64_t)(((int32_t)cpu->regs[rs1]) % ((int32_t)cpu->regs[rs2]));
                 break;
             case 0x7: // remuw
                 if ((uint32_t)cpu->regs[rs2] == 0)
