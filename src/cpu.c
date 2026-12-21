@@ -187,6 +187,47 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
             case 0x0: // mul
                 cpu->regs[rd] = cpu->regs[rs1] * cpu->regs[rs2];
                 break;
+            case 0x1: // mulh
+                cpu->regs[rd] = (((__int128_t)(int64_t)cpu->regs[rs1]) *
+                                 ((__int128_t)(int64_t)cpu->regs[rs2])) >>
+                                64;
+                break;
+            case 0x2: // mulhsu
+                cpu->regs[rd] =
+                    (((__int128_t)(int64_t)cpu->regs[rs1]) * ((__uint128_t)cpu->regs[rs2])) >> 64;
+                break;
+            case 0x3: // mulhu
+                cpu->regs[rd] =
+                    (((__uint128_t)cpu->regs[rs1]) * ((__uint128_t)cpu->regs[rs2])) >> 64;
+                break;
+            case 0x4: // div
+                if (cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = -1;
+                else if ((int64_t)cpu->regs[rs1] == INT64_MIN && (int64_t)cpu->regs[rs2] == -1)
+                    cpu->regs[rd] = INT64_MIN;
+                else
+                    cpu->regs[rd] = ((int64_t)cpu->regs[rs1]) / ((int64_t)cpu->regs[rs2]);
+                break;
+            case 0x5: // divu
+                if (cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = -1;
+                else
+                    cpu->regs[rd] = cpu->regs[rs1] / cpu->regs[rs2];
+                break;
+            case 0x6: // rem
+                if (cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = cpu->regs[rs1];
+                else if ((int64_t)cpu->regs[rs1] == INT64_MIN && (int64_t)cpu->regs[rs2] == -1)
+                    cpu->regs[rd] = 0;
+                else
+                    cpu->regs[rd] = ((int64_t)cpu->regs[rs1]) % ((int64_t)cpu->regs[rs2]);
+                break;
+            case 0x7: // remu
+                if (cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = cpu->regs[rs1];
+                else
+                    cpu->regs[rd] = cpu->regs[rs1] % cpu->regs[rs2];
+                break;
             default:
                 return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
@@ -223,6 +264,46 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
                 break;
             case 0x5: // srlw
                 cpu->regs[rd] = (int32_t)(((uint32_t)cpu->regs[rs1]) >> shamt);
+                break;
+            default:
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            break;
+        case 0x1:
+            switch (funct3) {
+            case 0x0: // mulw
+                cpu->regs[rd] = (int64_t)(int32_t)(uint32_t)(cpu->regs[rs1] * cpu->regs[rs2]);
+                break;
+            case 0x4: // divw
+                if ((uint32_t)cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = -1;
+                else if ((int32_t)cpu->regs[rs1] == INT32_MIN && (int32_t)cpu->regs[rs2] == -1)
+                    cpu->regs[rd] = (int64_t)INT32_MIN;
+                else
+                    cpu->regs[rd] =
+                        (int64_t)(((int32_t)cpu->regs[rs1]) / ((int32_t)cpu->regs[rs2]));
+                break;
+            case 0x5: // divuw
+                if ((uint32_t)cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = -1;
+                else
+                    cpu->regs[rd] =
+                        (int64_t)(int32_t)(((uint32_t)cpu->regs[rs1]) / ((uint32_t)cpu->regs[rs2]));
+                break;
+            case 0x6: // remw
+                if ((uint32_t)cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = (int64_t)(int32_t)cpu->regs[rs1];
+                else if ((int32_t)cpu->regs[rs1] == INT32_MIN && (int32_t)cpu->regs[rs2] == -1)
+                    cpu->regs[rd] = 0;
+                else
+                    cpu->regs[rd] = (int64_t)((int32_t)cpu->regs[rs1]) % ((int32_t)cpu->regs[rs2]);
+                break;
+            case 0x7: // remuw
+                if ((uint32_t)cpu->regs[rs2] == 0)
+                    cpu->regs[rd] = (int64_t)(int32_t)cpu->regs[rs1];
+                else
+                    cpu->regs[rd] =
+                        (int64_t)(int32_t)(((uint32_t)cpu->regs[rs1]) % ((uint32_t)cpu->regs[rs2]));
                 break;
             default:
                 return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
