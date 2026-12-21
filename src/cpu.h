@@ -2,20 +2,20 @@
 #define CPU_H
 
 #include "bus.h"
+#include "csr.h"
+#include "trap.h"
 #include <stdint.h>
 
-typedef struct cpu_t {
+typedef struct Cpu_t {
     uint64_t regs[32];
-    uint64_t pc;
-    bus_t *bus;
-} cpu_t;
+    uint64_t pc, nextPc;
+    Csr_t csr;
+    Bus_t *bus;
+} Cpu_t;
 
-Status_t cpuInit(cpu_t *cpu, bus_t *bus);
-void cpuDumpRegisters(cpu_t *cpu);
-Status_t cpuLoad(uint64_t *dest, cpu_t *cpu, uint64_t addr, uint8_t size);
-Status_t cpuStore(cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t value);
-Status_t cpuFetch(uint32_t *inst, cpu_t *cpu);
-Status_t cpuExecute(cpu_t *cpu, uint32_t inst);
-void cpuFree(cpu_t *cpu);
+Status_t cpuInit(Cpu_t *cpu, Bus_t *bus);
+void cpuDumpRegisters(Cpu_t *cpu);
+void cpuStep(Cpu_t *cpu);
+void cpuFree(Cpu_t *cpu);
 
 #endif

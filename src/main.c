@@ -8,9 +8,14 @@
 #include "elf.h"
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        puts("Usage: rvemu <filename>");
+    if (argc != 2 && argc != 3) {
+        puts("Usage: rvemu <filename> [tohost address for test harness]");
         return -1;
+    }
+
+    uint64_t tohostAddr = 0x80001000;
+    if (argc == 3) {
+        tohostAddr = strtoull(argv[2], NULL, 16);
     }
 
     FILE *file = fopen(argv[1], "rb");
@@ -43,43 +48,43 @@ int main(int argc, char **argv) {
     }
 
     if (fread(buf, 1, size, file) != (size_t)size) {
+        free(buf);
         perror("Error on fread");
         return -1;
     }
     fclose(file);
 
-    bus_t bus;
-    Status_t st = busInit(&bus);
-
-    cpu_t cpu;
-    st = cpuInit(&cpu, &bus);
+    Bus_t bus;
+    Cpu_t cpu;
+    Status_t st = cpuInit(&cpu, &bus);
     if (st != SUCCESS) {
+        free(buf);
         return st;
     }
 
     st = elfLoad(cpu.bus, buf, size, &cpu.pc);
+    free(buf);
     if (st != SUCCESS)
         return st;
-    free(buf);
+
+    int res = -1;
 
     for (;;) {
-        uint32_t inst;
-        st = cpuFetch(&inst, &cpu);
-        if (st != SUCCESS)
+        cpuStep(&cpu);
+        if (argc == 2)
+            continue;
+        uint64_t tohost;
+        busLoad(&tohost, &bus, tohostAddr, 8);
+        if (tohost == 0)
+            continue;
+        if (tohost == 1) {
+            res = 0;
             break;
-
-        cpu.pc += 4;
-
-        st = cpuExecute(&cpu, inst);
-        if (st != SUCCESS)
-            break;
-
-        // temporary solution for halting
-        if (cpu.pc == 0)
-            break;
+        }
+        break;
     }
 
     cpuDumpRegisters(&cpu);
     cpuFree(&cpu);
-    return st;
+    return res;
 }

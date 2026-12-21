@@ -1,7 +1,7 @@
 #ifndef STATUS_H
 #define STATUS_H
 
-typedef enum Status_t {
+typedef enum {
     SUCCESS = 0,
     INVALID_SIZE_ERR,
     ALLOCATION_ERR,
@@ -9,6 +9,8 @@ typedef enum Status_t {
     NOT_IMPLEMENTED_ERR,
     INVALID_INSTRUCTION_ERR,
     INVALID_ELF_ERR,
+    INVALID_CSR_ERR,
+    INVALID_CSR_WRITE_ERR
 } Status_t;
 
 #endif

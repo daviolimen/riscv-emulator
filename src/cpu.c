@@ -2,15 +2,15 @@
 #include <stdio.h>
 #include <string.h>
 
-Status_t cpuInit(cpu_t *cpu, bus_t *bus) {
-    cpu->bus = bus;
+Status_t cpuInit(Cpu_t *cpu, Bus_t *bus) {
     memset(cpu->regs, 0, sizeof(cpu->regs));
     cpu->regs[2] = DRAM_BASE + DRAM_SIZE;
-    cpu->pc = DRAM_BASE;
+    cpu->bus = bus;
+    csrInit(&cpu->csr);
     return busInit(cpu->bus);
 }
 
-void cpuDumpRegisters(cpu_t *cpu) {
+void cpuDumpRegisters(Cpu_t *cpu) {
     static const char *abi[] = {
         "zero", " ra ", " sp ", " gp ", " tp ", " t0 ", " t1 ", " t2 ", " s0 ", " s1 ", " a0 ",
         " a1 ", " a2 ", " a3 ", " a4 ", " a5 ", " a6 ", " a7 ", " s2 ", " s3 ", " s4 ", " s5 ",
@@ -24,51 +24,49 @@ void cpuDumpRegisters(cpu_t *cpu) {
     }
 }
 
-Status_t cpuLoad(uint64_t *dest, cpu_t *cpu, uint64_t addr, uint8_t size) {
+static Status_t cpuLoad(uint64_t *dest, Cpu_t *cpu, uint64_t addr, uint8_t size) {
     return busLoad(dest, cpu->bus, addr, size);
 }
 
-Status_t cpuStore(cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t value) {
+static Status_t cpuStore(Cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t value) {
     return busStore(cpu->bus, addr, size, value);
 }
 
-Status_t cpuFetch(uint32_t *inst, cpu_t *cpu) {
+static Exception_t cpuFetch(uint32_t *inst, Cpu_t *cpu) {
     uint64_t tmp;
     Status_t st = busLoad(&tmp, cpu->bus, cpu->pc, 4);
     if (st != SUCCESS)
-        return st;
+        return (Exception_t){EXC_INST_ACCESS_FAULT, cpu->pc};
     *inst = tmp;
-    return SUCCESS;
+    return (Exception_t){EXC_NONE, 0};
 }
 
-Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
+static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
     uint8_t opcode = inst & 0x7f;
     uint8_t rd = (inst >> 7) & 0x1f;
     uint8_t rs1 = (inst >> 15) & 0x1f;
     uint8_t rs2 = (inst >> 20) & 0x1f;
     uint8_t funct3 = (inst >> 12) & 0x07;
     uint8_t funct7 = (inst >> 25) & 0x7f;
+    uint64_t tmp;
 
     cpu->regs[0] = 0;
 
     switch (opcode) {
     case 0x03:; // load
         if (funct3 == 0x7)
-            return INVALID_INSTRUCTION_ERR;
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         uint64_t imm = (int64_t)(((int32_t)inst) >> 20);
         uint64_t addr = cpu->regs[rs1] + imm;
-        uint64_t tmp;
-        Status_t st;
-        st = cpuLoad(&tmp, cpu, addr, 1 << (funct3 & 0x3));
-        if (st != SUCCESS)
-            return st;
+        if (cpuLoad(&tmp, cpu, addr, 1 << (funct3 & 0x3)) != SUCCESS)
+            return (Exception_t){EXC_LOAD_ACCESS_FAULT, addr};
         if (funct3 & 0x4)
             cpu->regs[rd] = tmp;
         else {
             uint64_t mask = 1ULL << (((1 << (funct3 & 0x3)) << 3) - 1);
             cpu->regs[rd] = (tmp ^ mask) - mask;
         }
-        return st;
+        break;
     case 0x0f: // fence is no-op for now
         break;
     case 0x13:
@@ -79,6 +77,8 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
             cpu->regs[rd] = cpu->regs[rs1] + imm;
             break;
         case 0x1: // slli
+            if ((funct7 >> 1) != 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             cpu->regs[rd] = cpu->regs[rs1] << shamt;
             break;
         case 0x2: // slti
@@ -99,8 +99,7 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
                 cpu->regs[rd] = ((int64_t)cpu->regs[rs1]) >> shamt;
                 break;
             default:
-                printf("Invalid instruction: opcode %#x funct3 %#x\n", opcode, funct3);
-                return INVALID_INSTRUCTION_ERR;
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
             break;
         case 0x6: // ori
@@ -114,7 +113,7 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
         break;
     case 0x17: // auipc
         imm = (int64_t)(int32_t)(inst & 0xfffff000);
-        cpu->regs[rd] = cpu->pc + imm - 4;
+        cpu->regs[rd] = cpu->pc + imm;
         break;
     case 0x1b:
         imm = ((int64_t)(int32_t)inst) >> 20;
@@ -136,19 +135,21 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
                 cpu->regs[rd] = (int64_t)(((int32_t)cpu->regs[rs1]) >> shamt);
                 break;
             default:
-                return INVALID_INSTRUCTION_ERR;
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
             break;
         default:
-            return INVALID_INSTRUCTION_ERR;
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         }
         break;
     case 0x23: // store
         imm = (((int64_t)(int32_t)(inst & 0xfe000000)) >> 20) | ((inst >> 7) & 0x1f);
         addr = cpu->regs[rs1] + imm;
         if (funct3 > 3)
-            return INVALID_INSTRUCTION_ERR;
-        return cpuStore(cpu, addr, 1 << funct3, cpu->regs[rs2]);
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        if (cpuStore(cpu, addr, 1 << funct3, cpu->regs[rs2]) != SUCCESS)
+            return (Exception_t){EXC_STORE_ACCESS_FAULT, addr};
+        break;
     case 0x33:
         shamt = (cpu->regs[rs2] & 0x3f);
         switch (funct7) {
@@ -187,9 +188,7 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
                 cpu->regs[rd] = cpu->regs[rs1] * cpu->regs[rs2];
                 break;
             default:
-                printf("Not implemented yet: opcode %#x funct7 %#x funct3 %#x\n", opcode, funct7,
-                       funct3);
-                return NOT_IMPLEMENTED_ERR;
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
             break;
         case 0x20:
@@ -201,14 +200,11 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
                 cpu->regs[rd] = ((int64_t)cpu->regs[rs1]) >> shamt;
                 break;
             default:
-                printf("Invalid instruction: opcode %#x funct7 %#x funct3 %#x\n", opcode, funct7,
-                       funct3);
-                return INVALID_INSTRUCTION_ERR;
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
             break;
         default:
-            printf("Invalid instruction: opcode %#x funct7 %#x\n", opcode, funct7);
-            return INVALID_INSTRUCTION_ERR;
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         }
         break;
     case 0x37: // lui
@@ -229,9 +225,7 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
                 cpu->regs[rd] = (int32_t)(((uint32_t)cpu->regs[rs1]) >> shamt);
                 break;
             default:
-                printf("Invalid instruction: opcode %#x funct7 %#x funct3 %#x\n", opcode, funct7,
-                       funct3);
-                return INVALID_INSTRUCTION_ERR;
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
             break;
         case 0x20:
@@ -243,14 +237,11 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
                 cpu->regs[rd] = ((int32_t)cpu->regs[rs1]) >> ((int8_t)shamt);
                 break;
             default:
-                printf("Invalid instruction: opcode %#x funct7 %#x funct3 %#x\n", opcode, funct7,
-                       funct3);
-                return INVALID_INSTRUCTION_ERR;
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             }
             break;
         default:
-            printf("Invalid instruction: opcode %#x funct7 %#x\n", opcode, funct7);
-            return INVALID_INSTRUCTION_ERR;
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         }
         break;
     case 0x63:
@@ -259,52 +250,149 @@ Status_t cpuExecute(cpu_t *cpu, uint32_t inst) {
         switch (funct3) {
         case 0x0: // beq
             if (cpu->regs[rs1] == cpu->regs[rs2])
-                cpu->pc = cpu->pc + imm - 4;
+                cpu->nextPc = cpu->pc + imm;
             break;
         case 0x1: // bne
             if (cpu->regs[rs1] != cpu->regs[rs2])
-                cpu->pc = cpu->pc + imm - 4;
+                cpu->nextPc = cpu->pc + imm;
             break;
         case 0x4: // blt
             if ((int64_t)cpu->regs[rs1] < (int64_t)cpu->regs[rs2])
-                cpu->pc = cpu->pc + imm - 4;
+                cpu->nextPc = cpu->pc + imm;
             break;
         case 0x5: // bge
             if ((int64_t)cpu->regs[rs1] >= (int64_t)cpu->regs[rs2])
-                cpu->pc = cpu->pc + imm - 4;
+                cpu->nextPc = cpu->pc + imm;
             break;
         case 0x6: // bltu
             if (cpu->regs[rs1] < cpu->regs[rs2])
-                cpu->pc = cpu->pc + imm - 4;
+                cpu->nextPc = cpu->pc + imm;
             break;
         case 0x7: // bgeu
             if (cpu->regs[rs1] >= cpu->regs[rs2])
-                cpu->pc = cpu->pc + imm - 4;
+                cpu->nextPc = cpu->pc + imm;
             break;
         default:
-            printf("Invalid instruction: opcode %#x funct3 %#x\n", opcode, funct3);
-            return INVALID_INSTRUCTION_ERR;
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         }
         break;
     case 0x67: // jalr
-        tmp = cpu->pc;
+        tmp = cpu->pc + 4;
         imm = ((int64_t)(int32_t)(inst & 0xfff00000)) >> 20;
-        cpu->pc = (~1) & (cpu->regs[rs1] + imm);
+        cpu->nextPc = (~1) & (cpu->regs[rs1] + imm);
         cpu->regs[rd] = tmp;
         break;
     case 0x6f: // jal
-        cpu->regs[rd] = cpu->pc;
+        cpu->regs[rd] = cpu->pc + 4;
         imm = (((int64_t)(int32_t)(inst & 0x80000000)) >> 11) | (inst & 0xff000) |
               ((inst >> 9) & 0x800) | ((inst >> 20) & 0x7fe);
-        cpu->pc = cpu->pc + imm - 4;
+        cpu->nextPc = cpu->pc + imm;
         break;
-    case 0x73: // ecall and ebreak (no-op for now)
+    case 0x73:
+        imm = (inst & 0xfff00000) >> 20;
+        switch (funct3) {
+        case 0x0:
+            if (rd != 0 || rs1 != 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            switch (imm) {
+            case 0x0: // ecall
+                return (Exception_t){EXC_MACHINE_ECALL, 0};
+            case 0x1: // ebreak
+                return (Exception_t){EXC_BREAKPOINT, 0};
+            case 0x302: // mret
+                if (cpu->csr.mstatus & MSTATUS_MPIE)
+                    cpu->csr.mstatus |= MSTATUS_MIE;
+                else
+                    cpu->csr.mstatus &= ~MSTATUS_MIE;
+                cpu->csr.mstatus |= MSTATUS_MPIE;
+                cpu->nextPc = cpu->csr.mepc;
+                break;
+            case 0x105: // wfi
+                break;
+            default:
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            break;
+        case 0x1: // csrrw
+            if (rd != 0) {
+                if (csrRead(&tmp, &cpu->csr, imm) != SUCCESS)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            if (csrWrite(&cpu->csr, imm, cpu->regs[rs1]) != SUCCESS)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if (rd != 0)
+                cpu->regs[rd] = tmp;
+            break;
+        case 0x2: // csrrs
+            if (csrRead(&tmp, &cpu->csr, imm) != SUCCESS)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if (rs1 != 0) {
+                if (csrWrite(&cpu->csr, imm, tmp | cpu->regs[rs1]) != SUCCESS)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            cpu->regs[rd] = tmp;
+            break;
+        case 0x3: // csrrc
+            if (csrRead(&tmp, &cpu->csr, imm) != SUCCESS)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if (rs1 != 0) {
+                if (csrWrite(&cpu->csr, imm, tmp & ~cpu->regs[rs1]) != SUCCESS)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            cpu->regs[rd] = tmp;
+            break;
+        case 0x5: // csrrwi
+            if (rd != 0) {
+                if (csrRead(&tmp, &cpu->csr, imm) != SUCCESS)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            if (csrWrite(&cpu->csr, imm, rs1) != SUCCESS)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if (rd != 0)
+                cpu->regs[rd] = tmp;
+            break;
+        case 0x6: // csrrsi
+            if (csrRead(&tmp, &cpu->csr, imm) != SUCCESS)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if (rs1 != 0) {
+                if (csrWrite(&cpu->csr, imm, tmp | rs1) != SUCCESS)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            cpu->regs[rd] = tmp;
+            break;
+        case 0x7: // csrrci
+            if (csrRead(&tmp, &cpu->csr, imm) != SUCCESS)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            if (rs1 != 0) {
+                if (csrWrite(&cpu->csr, imm, tmp & ~rs1) != SUCCESS)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            cpu->regs[rd] = tmp;
+            break;
+        default:
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        }
         break;
     default:
-        printf("Invalid instruction: opcode %#x\n", opcode);
-        return INVALID_INSTRUCTION_ERR;
+        return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
     }
-    return SUCCESS;
+    return (Exception_t){EXC_NONE, 0};
 }
 
-void cpuFree(cpu_t *cpu) { busFree(cpu->bus); }
+void cpuStep(Cpu_t *cpu) {
+    uint32_t inst;
+    Exception_t exc = cpuFetch(&inst, cpu);
+    if (exc.cause != EXC_NONE) {
+        trapEnter(cpu, exc);
+        return;
+    }
+    cpu->nextPc = cpu->pc + 4;
+    exc = cpuExecute(cpu, inst);
+    if (exc.cause != EXC_NONE) {
+        trapEnter(cpu, exc);
+        return;
+    }
+    cpu->pc = cpu->nextPc;
+}
+
+void cpuFree(Cpu_t *cpu) { busFree(cpu->bus); }

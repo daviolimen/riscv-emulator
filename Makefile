@@ -72,7 +72,7 @@ riscv-tests:
 		src_dir=$(RVTESTS_SRC)/isa XLEN=64 RISCV_PREFIX=$(RISCV_PREFIX) $(P_TESTS:=.dump)
 
 test: $(BIN) riscv-tests
-	@scripts/run-tests.sh $(BIN) $(P_TESTS:%=$(RVTESTS)/%)
+	@NM=$(RISCV_PREFIX)nm scripts/run-tests.sh $(BIN) $(P_TESTS:%=$(RVTESTS)/%)
 
 clean:
 	rm -rf build

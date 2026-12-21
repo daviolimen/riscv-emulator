@@ -4,6 +4,6 @@
 #include "bus.h"
 #include <elf.h>
 
-Status_t elfLoad(bus_t *bus, const uint8_t *buf, size_t size, uint64_t *entry);
+Status_t elfLoad(Bus_t *bus, const uint8_t *buf, size_t size, uint64_t *entry);
 
 #endif

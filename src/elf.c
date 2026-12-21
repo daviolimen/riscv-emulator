@@ -23,7 +23,7 @@ static Status_t validHeader(const Elf64_Ehdr *hdr) {
     return SUCCESS;
 }
 
-Status_t elfLoad(bus_t *bus, const uint8_t *buf, size_t size, uint64_t *entry) {
+Status_t elfLoad(Bus_t *bus, const uint8_t *buf, size_t size, uint64_t *entry) {
     if (size < sizeof(Elf64_Ehdr))
         return INVALID_ELF_ERR;
     Elf64_Ehdr hdr;
