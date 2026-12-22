@@ -22,8 +22,9 @@ RVTESTS_SRC  := $(abspath third_party/riscv-tests)
 RVTESTS      := build/riscv-tests
 SUITES       ?= rv64ui rv64um rv64ua rv64mi rv64si
 -include $(SUITES:%=$(RVTESTS_SRC)/isa/%/Makefrag)
-# Only -p- (physical memory) tests; -v- need Sv39 (milestone 5) and newlib.
-P_TESTS      := $(foreach s,$(SUITES),$($(s)_p_tests))
+# -p-: physical memory only. -v-: the same tests run under Sv39; building them needs
+# newlib headers (sudo pacman -S riscv64-elf-newlib), then run: make test V=1
+TESTS        := $(foreach s,$(SUITES),$($(s)_p_tests) $(if $(V),$($(s)_v_tests)))
 
 # Hand-written asm tests (tests/asm/X.s) -> raw binaries (build/asm/X.bin), no ELF loader needed.
 # BIN_BASE must match the address where the emulator places the .bin in memory.
@@ -69,10 +70,10 @@ riscv-tests:
 		{ echo "submodules missing: git submodule update --init --recursive"; exit 1; }
 	@mkdir -p $(RVTESTS)
 	@$(MAKE) --no-print-directory -C $(RVTESTS) -f $(RVTESTS_SRC)/isa/Makefile \
-		src_dir=$(RVTESTS_SRC)/isa XLEN=64 RISCV_PREFIX=$(RISCV_PREFIX) $(P_TESTS:=.dump)
+		src_dir=$(RVTESTS_SRC)/isa XLEN=64 RISCV_PREFIX=$(RISCV_PREFIX) $(TESTS:=.dump)
 
 test: $(BIN) riscv-tests
-	@NM=$(RISCV_PREFIX)nm scripts/run-tests.sh $(BIN) $(P_TESTS:%=$(RVTESTS)/%)
+	@NM=$(RISCV_PREFIX)nm scripts/run-tests.sh $(BIN) $(TESTS:%=$(RVTESTS)/%)
 
 clean:
 	rm -rf build

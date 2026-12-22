@@ -481,22 +481,57 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
         imm = (inst & 0xfff00000) >> 20;
         switch (funct3) {
         case 0x0:
+            if (funct7 == 0x09 && rd == 0) { // sfence.vma
+                if (cpu->csr.currentPrivilege == PRIV_USER)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                if ((cpu->csr.currentPrivilege == PRIV_SUPER) && (cpu->csr.mstatus & MSTATUS_TVM))
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                break; // no-op for now
+            }
             if (rd != 0 || rs1 != 0)
                 return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             switch (imm) {
             case 0x0: // ecall
-                return (Exception_t){EXC_MACHINE_ECALL, 0};
+                return (Exception_t){(Cause_t)(8 + cpu->csr.currentPrivilege), 0};
             case 0x1: // ebreak
                 return (Exception_t){EXC_BREAKPOINT, 0};
+            case 0x102: // sret
+                if (cpu->csr.currentPrivilege == PRIV_USER)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                if ((cpu->csr.currentPrivilege == PRIV_SUPER) && (cpu->csr.mstatus & MSTATUS_TSR))
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+
+                cpu->csr.currentPrivilege = (cpu->csr.mstatus & MSTATUS_SPP) >> 8;
+
+                if (cpu->csr.mstatus & MSTATUS_SPIE)
+                    cpu->csr.mstatus |= MSTATUS_SIE;
+                else
+                    cpu->csr.mstatus &= ~MSTATUS_SIE;
+                cpu->csr.mstatus |= MSTATUS_SPIE;
+
+                cpu->csr.mstatus &= ~MSTATUS_SPP;
+                cpu->csr.mstatus &= ~MSTATUS_MPRV;
+                cpu->nextPc = cpu->csr.sepc;
+                break;
+            case 0x105: // wfi
+                if ((cpu->csr.currentPrivilege != PRIV_MACHINE) && (cpu->csr.mstatus & MSTATUS_TW))
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                break;  // no-op for now
             case 0x302: // mret
+                if (cpu->csr.currentPrivilege != PRIV_MACHINE)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                cpu->csr.currentPrivilege = (cpu->csr.mstatus & MSTATUS_MPP) >> 11;
+
                 if (cpu->csr.mstatus & MSTATUS_MPIE)
                     cpu->csr.mstatus |= MSTATUS_MIE;
                 else
                     cpu->csr.mstatus &= ~MSTATUS_MIE;
                 cpu->csr.mstatus |= MSTATUS_MPIE;
+
+                cpu->csr.mstatus &= ~MSTATUS_MPP;
+                if (cpu->csr.currentPrivilege != PRIV_MACHINE)
+                    cpu->csr.mstatus &= ~MSTATUS_MPRV;
                 cpu->nextPc = cpu->csr.mepc;
-                break;
-            case 0x105: // wfi
                 break;
             default:
                 return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};

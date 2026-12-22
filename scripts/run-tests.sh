@@ -16,7 +16,7 @@ for t in "$@"; do
         failed+=("$(basename "$t") (no tohost symbol)")
         continue
     fi
-    if timeout 5 "$emu" "$t" "$tohost" >/dev/null 2>&1; then
+    if timeout 2 "$emu" "$t" "$tohost" >/dev/null 2>&1; then
         pass=$((pass + 1))
     else
         rc=$?
