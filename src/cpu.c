@@ -425,48 +425,57 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
         }
         break;
     case 0x63:
+        if (funct3 == 0x2 || funct3 == 0x3)
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+
         imm = (((int64_t)(int32_t)(inst & 0x80000000)) >> 19) | ((inst & 0x80) << 4) |
               ((inst >> 20) & 0x7e0) | ((inst >> 7) & 0x1e);
+
+        bool takeBranch = false;
+
         switch (funct3) {
         case 0x0: // beq
-            if (cpu->regs[rs1] == cpu->regs[rs2])
-                cpu->nextPc = cpu->pc + imm;
+            takeBranch = cpu->regs[rs1] == cpu->regs[rs2];
             break;
         case 0x1: // bne
-            if (cpu->regs[rs1] != cpu->regs[rs2])
-                cpu->nextPc = cpu->pc + imm;
+            takeBranch = cpu->regs[rs1] != cpu->regs[rs2];
             break;
         case 0x4: // blt
-            if ((int64_t)cpu->regs[rs1] < (int64_t)cpu->regs[rs2])
-                cpu->nextPc = cpu->pc + imm;
+            takeBranch = (int64_t)cpu->regs[rs1] < (int64_t)cpu->regs[rs2];
             break;
         case 0x5: // bge
-            if ((int64_t)cpu->regs[rs1] >= (int64_t)cpu->regs[rs2])
-                cpu->nextPc = cpu->pc + imm;
+            takeBranch = (int64_t)cpu->regs[rs1] >= (int64_t)cpu->regs[rs2];
             break;
         case 0x6: // bltu
-            if (cpu->regs[rs1] < cpu->regs[rs2])
-                cpu->nextPc = cpu->pc + imm;
+            takeBranch = cpu->regs[rs1] < cpu->regs[rs2];
             break;
         case 0x7: // bgeu
-            if (cpu->regs[rs1] >= cpu->regs[rs2])
-                cpu->nextPc = cpu->pc + imm;
+            takeBranch = cpu->regs[rs1] >= cpu->regs[rs2];
             break;
-        default:
-            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        default:;
+        }
+
+        if (takeBranch) {
+            if ((imm & 0x3) != 0)
+                return (Exception_t){EXC_INST_ADDR_MISALIGNED, cpu->pc + imm};
+            cpu->nextPc = cpu->pc + imm;
         }
         break;
     case 0x67: // jalr
-        tmp = cpu->pc + 4;
         imm = ((int64_t)(int32_t)(inst & 0xfff00000)) >> 20;
-        cpu->nextPc = (~1) & (cpu->regs[rs1] + imm);
-        cpu->regs[rd] = tmp;
+        uint64_t dest = (~1) & (cpu->regs[rs1] + imm);
+        if ((dest & 0x3) != 0)
+            return (Exception_t){EXC_INST_ADDR_MISALIGNED, dest};
+        cpu->nextPc = dest;
+        cpu->regs[rd] = cpu->pc + 4;
         break;
     case 0x6f: // jal
-        cpu->regs[rd] = cpu->pc + 4;
         imm = (((int64_t)(int32_t)(inst & 0x80000000)) >> 11) | (inst & 0xff000) |
               ((inst >> 9) & 0x800) | ((inst >> 20) & 0x7fe);
+        if ((imm & 0x3) != 0)
+            return (Exception_t){EXC_INST_ADDR_MISALIGNED, cpu->pc + imm};
         cpu->nextPc = cpu->pc + imm;
+        cpu->regs[rd] = cpu->pc + 4;
         break;
     case 0x73:
         imm = (inst & 0xfff00000) >> 20;
@@ -573,6 +582,8 @@ void cpuStep(Cpu_t *cpu) {
         return;
     }
     cpu->pc = cpu->nextPc;
+    cpu->csr.minstret++;
+    cpu->csr.mcycle++;
 }
 
 void cpuFree(Cpu_t *cpu) { busFree(cpu->bus); }

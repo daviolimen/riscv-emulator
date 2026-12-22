@@ -20,7 +20,7 @@ BIN  := $(BUILD)/rvemu
 RISCV_PREFIX ?= riscv64-elf-
 RVTESTS_SRC  := $(abspath third_party/riscv-tests)
 RVTESTS      := build/riscv-tests
-SUITES       ?= rv64ui rv64um rv64ua rv64mi
+SUITES       ?= rv64ui rv64um rv64ua rv64mi rv64si
 -include $(SUITES:%=$(RVTESTS_SRC)/isa/%/Makefrag)
 # Only -p- (physical memory) tests; -v- need Sv39 (milestone 5) and newlib.
 P_TESTS      := $(foreach s,$(SUITES),$($(s)_p_tests))
