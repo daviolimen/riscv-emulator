@@ -22,9 +22,8 @@ RVTESTS_SRC  := $(abspath third_party/riscv-tests)
 RVTESTS      := build/riscv-tests
 SUITES       ?= rv64ui rv64um rv64ua rv64mi rv64si
 -include $(SUITES:%=$(RVTESTS_SRC)/isa/%/Makefrag)
-# -p-: physical memory only. -v-: the same tests run under Sv39; building them needs
-# newlib headers (sudo pacman -S riscv64-elf-newlib), then run: make test V=1
-TESTS        := $(foreach s,$(SUITES),$($(s)_p_tests) $(if $(V),$($(s)_v_tests)))
+# -p-: physical memory only. -v-: the same tests run under Sv39 (needs riscv64-elf-newlib).
+TESTS        := $(foreach s,$(SUITES),$($(s)_p_tests) $($(s)_v_tests))
 
 # Hand-written asm tests (tests/asm/X.s) -> raw binaries (build/asm/X.bin), no ELF loader needed.
 # BIN_BASE must match the address where the emulator places the .bin in memory.

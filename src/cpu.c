@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include "mmu.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -25,18 +26,36 @@ void cpuDumpRegisters(Cpu_t *cpu) {
     }
 }
 
-static Status_t cpuLoad(uint64_t *dest, Cpu_t *cpu, uint64_t addr, uint8_t size) {
-    return busLoad(dest, cpu->bus, addr, size);
+// shortcut: a misaligned access crossing a page boundary only translates its first byte,
+// fix before OpenSBI (raise a misaligned exception so it can emulate the access)
+static Exception_t cpuLoad(uint64_t *dest, Cpu_t *cpu, uint64_t addr, uint8_t size) {
+    uint64_t realAddr;
+    Exception_t exc = virtAddrTranslate(&realAddr, cpu, addr, PTE_READ);
+    if (exc.cause != EXC_NONE)
+        return exc;
+    if (busLoad(dest, cpu->bus, realAddr, size) != SUCCESS)
+        return (Exception_t){EXC_LOAD_ACCESS_FAULT, addr};
+    return (Exception_t){EXC_NONE, 0};
 }
 
-static Status_t cpuStore(Cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t value) {
-    return busStore(cpu->bus, addr, size, value);
+// same shortcut as cpuLoad
+static Exception_t cpuStore(Cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t value) {
+    uint64_t realAddr;
+    Exception_t exc = virtAddrTranslate(&realAddr, cpu, addr, PTE_WRITE);
+    if (exc.cause != EXC_NONE)
+        return exc;
+    if (busStore(cpu->bus, realAddr, size, value) != SUCCESS)
+        return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+    return (Exception_t){EXC_NONE, 0};
 }
 
 static Exception_t cpuFetch(uint32_t *inst, Cpu_t *cpu) {
+    uint64_t realAddr;
+    Exception_t exc = virtAddrTranslate(&realAddr, cpu, cpu->pc, PTE_EXEC);
+    if (exc.cause != EXC_NONE)
+        return exc;
     uint64_t tmp;
-    Status_t st = busLoad(&tmp, cpu->bus, cpu->pc, 4);
-    if (st != SUCCESS)
+    if (busLoad(&tmp, cpu->bus, realAddr, 4) != SUCCESS)
         return (Exception_t){EXC_INST_ACCESS_FAULT, cpu->pc};
     *inst = tmp;
     return (Exception_t){EXC_NONE, 0};
@@ -50,6 +69,7 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
     uint8_t funct3 = (inst >> 12) & 0x07;
     uint8_t funct7 = (inst >> 25) & 0x7f;
     uint64_t tmp;
+    Exception_t exc;
 
     cpu->regs[0] = 0;
 
@@ -59,8 +79,9 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
             return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
         uint64_t imm = (int64_t)(((int32_t)inst) >> 20);
         uint64_t addr = cpu->regs[rs1] + imm;
-        if (cpuLoad(&tmp, cpu, addr, 1 << (funct3 & 0x3)) != SUCCESS)
-            return (Exception_t){EXC_LOAD_ACCESS_FAULT, addr};
+        exc = cpuLoad(&tmp, cpu, addr, 1 << (funct3 & 0x3));
+        if (exc.cause != EXC_NONE)
+            return exc;
         if (funct3 & 0x4)
             cpu->regs[rd] = tmp;
         else {
@@ -148,8 +169,9 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
         addr = cpu->regs[rs1] + imm;
         if (funct3 > 3)
             return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
-        if (cpuStore(cpu, addr, 1 << funct3, cpu->regs[rs2]) != SUCCESS)
-            return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+        exc = cpuStore(cpu, addr, 1 << funct3, cpu->regs[rs2]);
+        if (exc.cause != EXC_NONE)
+            return exc;
         break;
     case 0x2f:; // atomic
         uint8_t funct5 = funct7 >> 2;
@@ -189,8 +211,9 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
                 return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
             if ((addr & (size - 1)) != 0)
                 return (Exception_t){EXC_LOAD_ADDR_MISALIGNED, addr};
-            if (cpuLoad(&tmp, cpu, addr, size) != SUCCESS)
-                return (Exception_t){EXC_LOAD_ACCESS_FAULT, addr};
+            exc = cpuLoad(&tmp, cpu, addr, size);
+            if (exc.cause != EXC_NONE)
+                return exc;
             if (size == 4)
                 tmp = (int64_t)(int32_t)tmp;
             cpu->reservation.valid = true;
@@ -198,14 +221,19 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
             cpu->regs[rd] = tmp;
         } else if (funct5 == 0x3) {
             if (cpu->reservation.valid && cpu->reservation.addr == addr) {
-                if (cpuStore(cpu, addr, size, cpu->regs[rs2]) != SUCCESS)
-                    return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
+                exc = cpuStore(cpu, addr, size, cpu->regs[rs2]);
+                if (exc.cause != EXC_NONE)
+                    return exc;
                 cpu->regs[rd] = 0;
             } else
                 cpu->regs[rd] = 1;
             cpu->reservation.valid = false;
         } else {
-            if (cpuLoad(&tmp, cpu, addr, size) != SUCCESS)
+            uint64_t realAddr;
+            exc = virtAddrTranslate(&realAddr, cpu, addr, PTE_WRITE);
+            if (exc.cause != EXC_NONE)
+                return exc;
+            if (busLoad(&tmp, cpu->bus, realAddr, size) != SUCCESS)
                 return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
             uint64_t src = cpu->regs[rs2];
             if (size == 4) {
@@ -243,7 +271,8 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
                 break;
             default:; // already checked for illegal instructions
             }
-            if (cpuStore(cpu, addr, size, res) != SUCCESS)
+
+            if (busStore(cpu->bus, realAddr, size, res) != SUCCESS)
                 return (Exception_t){EXC_STORE_AMO_ACCESS_FAULT, addr};
             cpu->regs[rd] = tmp;
         }

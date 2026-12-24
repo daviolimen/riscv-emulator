@@ -15,6 +15,9 @@ typedef enum {
     EXC_USER_ECALL = 8,
     EXC_SUPERVISOR_ECALL = 9,
     EXC_MACHINE_ECALL = 11,
+    EXC_INST_PAGE_FAULT = 12,
+    EXC_LOAD_PAGE_FAULT = 13,
+    EXC_STORE_AMO_PAGE_FAULT = 15,
     EXC_NONE = -1
 } Cause_t;
 

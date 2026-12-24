@@ -224,9 +224,10 @@ Status_t csrWrite(Csr_t *csr, uint64_t addr, uint64_t value) {
     case CSR_SATP:
         if ((csr->currentPrivilege == PRIV_SUPER) && (csr->mstatus & MSTATUS_TVM))
             return INVALID_CSR_ERR;
-        if ((value & SATP_MODE) != 0)
+        uint8_t mode = (value & SATP_MODE) >> 60;
+        if (mode != MODE_BARE && mode != MODE_SV39)
             break;
-        csr->satp = value;
+        csr->satp = value & ~SATP_ASID; // ignoring ASID for now
         break;
     case CSR_MEDELEG:
         csr->medeleg = value & MEDELEG_MASK;

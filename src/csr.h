@@ -83,11 +83,17 @@
 #define MSCOUNTEREN_IR 0x4ULL
 #define MEDELEG_MASK   0xb3ffULL // restricting to existing exceptions
 #define SATP_MODE      (0xfULL << 60)
+#define SATP_ASID      (0xffffULL << 44)
+#define SATP_PPN       ((1ULL << 44) - 1)
 
 // privilege levels
 #define PRIV_MACHINE 3
 #define PRIV_SUPER   1
 #define PRIV_USER    0
+
+// SATP modes
+#define MODE_BARE 0x0
+#define MODE_SV39 0x8
 
 typedef struct Csr_t {
     uint8_t currentPrivilege;
