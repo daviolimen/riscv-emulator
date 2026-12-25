@@ -51,13 +51,26 @@ static Exception_t cpuStore(Cpu_t *cpu, uint64_t addr, uint8_t size, uint64_t va
 
 static Exception_t cpuFetch(uint32_t *inst, Cpu_t *cpu) {
     uint64_t realAddr;
+    uint64_t tmp;
+
     Exception_t exc = virtAddrTranslate(&realAddr, cpu, cpu->pc, PTE_EXEC);
     if (exc.cause != EXC_NONE)
         return exc;
-    uint64_t tmp;
-    if (busLoad(&tmp, cpu->bus, realAddr, 4) != SUCCESS)
+    if (busLoad(&tmp, cpu->bus, realAddr, 2) != SUCCESS)
         return (Exception_t){EXC_INST_ACCESS_FAULT, cpu->pc};
-    *inst = tmp;
+
+    *inst = (uint16_t)tmp;
+    if ((*inst & 3) != 3) // 16-bit instruction
+        return (Exception_t){EXC_NONE, 0};
+
+    exc = virtAddrTranslate(&realAddr, cpu, cpu->pc + 2, PTE_EXEC);
+    if (exc.cause != EXC_NONE)
+        return exc;
+    if (busLoad(&tmp, cpu->bus, realAddr, 2) != SUCCESS)
+        return (Exception_t){EXC_INST_ACCESS_FAULT, cpu->pc + 2};
+
+    tmp = (uint16_t)tmp;
+    *inst |= (tmp << 16);
     return (Exception_t){EXC_NONE, 0};
 }
 
@@ -493,18 +506,14 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
     case 0x67: // jalr
         imm = ((int64_t)(int32_t)(inst & 0xfff00000)) >> 20;
         uint64_t dest = (~1) & (cpu->regs[rs1] + imm);
-        if ((dest & 0x3) != 0)
-            return (Exception_t){EXC_INST_ADDR_MISALIGNED, dest};
+        cpu->regs[rd] = cpu->nextPc;
         cpu->nextPc = dest;
-        cpu->regs[rd] = cpu->pc + 4;
         break;
     case 0x6f: // jal
         imm = (((int64_t)(int32_t)(inst & 0x80000000)) >> 11) | (inst & 0xff000) |
               ((inst >> 9) & 0x800) | ((inst >> 20) & 0x7fe);
-        if ((imm & 0x3) != 0)
-            return (Exception_t){EXC_INST_ADDR_MISALIGNED, cpu->pc + imm};
+        cpu->regs[rd] = cpu->nextPc;
         cpu->nextPc = cpu->pc + imm;
-        cpu->regs[rd] = cpu->pc + 4;
         break;
     case 0x73:
         imm = (inst & 0xfff00000) >> 20;
@@ -632,6 +641,287 @@ static Exception_t cpuExecute(Cpu_t *cpu, uint32_t inst) {
     return (Exception_t){EXC_NONE, 0};
 }
 
+static uint32_t cpuConvertToI(uint32_t imm, uint32_t rs1, uint32_t funct3, uint32_t rd,
+                              uint32_t opcode) {
+    return (imm << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode;
+}
+
+static uint32_t cpuConvertToR(uint32_t funct7, uint32_t rs2, uint32_t rs1, uint32_t funct3,
+                              uint32_t rd, uint32_t opcode) {
+    return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode;
+}
+
+static uint32_t cpuConvertToS(uint32_t imm, uint32_t rs2, uint32_t rs1, uint32_t funct3,
+                              uint32_t opcode) {
+    return ((imm >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | ((imm & 0x1f) << 7) |
+           opcode;
+}
+
+static uint32_t cpuConvertToB(uint32_t imm, uint32_t rs2, uint32_t rs1, uint32_t funct3,
+                              uint32_t opcode) {
+    return ((imm >> 12) << 31) | (((imm >> 5) & 0x3f) << 25) | (rs2 << 20) | (rs1 << 15) |
+           (funct3 << 12) | (((imm >> 1) & 0xf) << 8) | (((imm >> 11) & 0x1) << 7) | opcode;
+}
+
+static uint32_t cpuConvertToU(uint32_t imm, uint32_t rd, uint32_t opcode) {
+    return (imm & 0xfffff000) | (rd << 7) | opcode;
+}
+
+static uint32_t cpuConvertToJ(uint32_t imm, uint32_t rd, uint32_t opcode) {
+    return ((imm >> 20) << 31) | (((imm >> 1) & 0x3ff) << 21) | (((imm >> 11) & 0x1) << 20) |
+           (((imm >> 12) & 0xff) << 12) | (rd << 7) | opcode;
+}
+
+static Exception_t cpuExpandInstruction(uint32_t *dest, uint32_t inst) {
+    uint32_t res;
+    uint8_t op = inst & 3;
+    uint8_t funct3 = (inst >> 13) & 0x7;
+    uint8_t rd, rs1, rs2, shamt;
+    uint64_t imm;
+    switch (op) {
+    case 0x0:
+        switch (funct3) {
+        case 0: // C.ADDI4SPN
+            imm = (((inst >> 11) & 0x3) << 4) | (((inst >> 7) & 0xf) << 6) |
+                  (((inst >> 6) & 0x1) << 2) | (((inst >> 5) & 0x1) << 3);
+            if (imm == 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            rd = 8 + ((inst >> 2) & 0x7);
+            rs1 = 2;
+            res = cpuConvertToI(imm, rs1, 0, rd, 0x13);
+            break;
+        case 2: // C.LW
+            imm = (((inst >> 10) & 0x7) << 3) | (((inst >> 6) & 0x1) << 2) |
+                  (((inst >> 5) & 0x1) << 6);
+            rd = 8 + ((inst >> 2) & 0x7);
+            rs1 = 8 + ((inst >> 7) & 0x7);
+            res = cpuConvertToI(imm, rs1, 2, rd, 0x03);
+            break;
+        case 3: // C.LD
+            imm = (((inst >> 10) & 0x7) << 3) | (((inst >> 5) & 0x3) << 6);
+            rd = 8 + ((inst >> 2) & 0x7);
+            rs1 = 8 + ((inst >> 7) & 0x7);
+            res = cpuConvertToI(imm, rs1, 3, rd, 0x03);
+            break;
+        case 6: // C.SW
+            imm = (((inst >> 10) & 0x7) << 3) | (((inst >> 6) & 0x1) << 2) |
+                  (((inst >> 5) & 0x1) << 6);
+            rs2 = 8 + ((inst >> 2) & 0x7);
+            rs1 = 8 + ((inst >> 7) & 0x7);
+            res = cpuConvertToS(imm, rs2, rs1, 2, 0x23);
+            break;
+        case 7: // C.SD
+            imm = (((inst >> 10) & 0x7) << 3) | (((inst >> 5) & 0x3) << 6);
+            rs2 = 8 + ((inst >> 2) & 0x7);
+            rs1 = 8 + ((inst >> 7) & 0x7);
+            res = cpuConvertToS(imm, rs2, rs1, 3, 0x23);
+            break;
+        default:
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        }
+        break;
+    case 0x1:
+        switch (funct3) {
+        case 0: // C.ADDI or C.NOP
+            imm = ((inst >> 2) & 0x1f) | (((inst >> 12) & 0x1) << 5);
+            if (imm & (1 << 5))
+                imm -= (1 << 6);
+            rd = rs1 = ((inst >> 7) & 0x1f);
+            res = cpuConvertToI(imm, rs1, 0, rd, 0x13);
+            break;
+        case 1: // C.ADDIW
+            imm = ((inst >> 2) & 0x1f) | (((inst >> 12) & 0x1) << 5);
+            if (imm & (1 << 5))
+                imm -= (1 << 6);
+            rd = rs1 = ((inst >> 7) & 0x1f);
+            if (rd == 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            res = cpuConvertToI(imm, rs1, 0, rd, 0x1b);
+            break;
+        case 2: // C.LI
+            imm = ((inst >> 2) & 0x1f) | (((inst >> 12) & 0x1) << 5);
+            if (imm & (1 << 5))
+                imm -= (1 << 6);
+            rd = ((inst >> 7) & 0x1f);
+            rs1 = 0;
+            res = cpuConvertToI(imm, rs1, 0, rd, 0x13);
+            break;
+        case 3: // C.ADDI16SP or C.LUI
+            rd = ((inst >> 7) & 0x1f);
+            if (rd == 2) { // C.ADDI16SP
+                rs1 = 2;
+                imm = (((inst >> 12) & 0x1) << 9) | (((inst >> 6) & 0x1) << 4) |
+                      (((inst >> 5) & 0x1) << 6) | (((inst >> 3) & 0x3) << 7) |
+                      (((inst >> 2) & 0x1) << 5);
+                if (imm == 0)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                if (imm & (1 << 9))
+                    imm -= (1 << 10);
+                res = cpuConvertToI(imm, rs1, 0, rd, 0x13);
+            } else { // C.LUI
+                imm = (((inst >> 12) & 0x1) << 17) | (((inst >> 2) & 0x1f) << 12);
+                if (imm == 0)
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                if (imm & (1 << 17))
+                    imm -= (1 << 18);
+                res = cpuConvertToU(imm, rd, 0x37);
+            }
+            break;
+        case 4: // arithmetic
+            rd = rs1 = 8 + ((inst >> 7) & 0x7);
+            switch ((inst >> 10) & 0x3) {
+            case 0: // C.SRLI
+                shamt = (((inst >> 12) & 0x1) << 5) | ((inst >> 2) & 0x1f);
+                res = cpuConvertToI(shamt, rs1, 5, rd, 0x13);
+                break;
+            case 1: // C.SRAI
+                shamt = (((inst >> 12) & 0x1) << 5) | ((inst >> 2) & 0x1f);
+                res = cpuConvertToI((1 << 10) | shamt, rs1, 5, rd, 0x13);
+                break;
+            case 2: // C.ANDI
+                imm = ((inst >> 2) & 0x1f) | (((inst >> 12) & 0x1) << 5);
+                if (imm & (1 << 5))
+                    imm -= (1 << 6);
+                res = cpuConvertToI(imm, rs1, 7, rd, 0x13);
+                break;
+            case 3:
+                rs2 = 8 + ((inst >> 2) & 0x7);
+                switch ((inst >> 5) & 0x3) {
+                case 0:
+                    if (inst & (1 << 12)) // C.SUBW
+                        res = cpuConvertToR(0x20, rs2, rs1, 0, rd, 0x3b);
+                    else // C.SUB
+                        res = cpuConvertToR(0x20, rs2, rs1, 0, rd, 0x33);
+                    break;
+                case 1:
+                    if (inst & (1 << 12)) // C.ADDW
+                        res = cpuConvertToR(0, rs2, rs1, 0, rd, 0x3b);
+                    else // C.XOR
+                        res = cpuConvertToR(0, rs2, rs1, 4, rd, 0x33);
+                    break;
+                case 2: // C.OR
+                    if (inst & (1 << 12))
+                        return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                    res = cpuConvertToR(0, rs2, rs1, 6, rd, 0x33);
+                    break;
+                case 3: // C.AND
+                    if (inst & (1 << 12))
+                        return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                    res = cpuConvertToR(0, rs2, rs1, 7, rd, 0x33);
+                    break;
+                default:
+                    return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                }
+                break;
+            default:
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            }
+            break;
+        case 5: // C.J
+            rd = 0;
+            imm = (((inst >> 12) & 0x1) << 11) | (((inst >> 11) & 0x1) << 4) |
+                  (((inst >> 9) & 0x3) << 8) | (((inst >> 8) & 0x1) << 10) |
+                  (((inst >> 7) & 0x1) << 6) | (((inst >> 6) & 0x1) << 7) |
+                  (((inst >> 3) & 0x7) << 1) | (((inst >> 2) & 0x1) << 5);
+            if (imm & (1 << 11))
+                imm -= (1 << 12);
+            res = cpuConvertToJ(imm, rd, 0x6f);
+            break;
+        case 6: // C.BEQZ
+            rs1 = 8 + ((inst >> 7) & 0x7);
+            rs2 = 0;
+            imm = (((inst >> 12) & 0x1) << 8) | (((inst >> 10) & 0x3) << 3) |
+                  (((inst >> 5) & 0x3) << 6) | (((inst >> 3) & 0x3) << 1) |
+                  (((inst >> 2) & 0x1) << 5);
+            if (imm & (1 << 8))
+                imm -= (1 << 9);
+            res = cpuConvertToB(imm, rs2, rs1, 0, 0x63);
+            break;
+        case 7: // C.BNEZ
+            rs1 = 8 + ((inst >> 7) & 0x7);
+            rs2 = 0;
+            imm = (((inst >> 12) & 0x1) << 8) | (((inst >> 10) & 0x3) << 3) |
+                  (((inst >> 5) & 0x3) << 6) | (((inst >> 3) & 0x3) << 1) |
+                  (((inst >> 2) & 0x1) << 5);
+            if (imm & (1 << 8))
+                imm -= (1 << 9);
+            res = cpuConvertToB(imm, rs2, rs1, 1, 0x63);
+            break;
+        default:
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        }
+        break;
+    case 0x2:
+        switch (funct3) {
+        case 0: // C.SLLI
+            rd = rs1 = ((inst >> 7) & 0x1f);
+            shamt = (((inst >> 12) & 0x1) << 5) | ((inst >> 2) & 0x1f);
+            res = cpuConvertToI(shamt, rs1, 1, rd, 0x13);
+            break;
+        case 2: // C.LWSP
+            rd = ((inst >> 7) & 0x1f);
+            if (rd == 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            rs1 = 2;
+            imm = (((inst >> 12) & 0x1) << 5) | (((inst >> 4) & 0x7) << 2) |
+                  (((inst >> 2) & 0x3) << 6);
+            res = cpuConvertToI(imm, rs1, 2, rd, 0x3);
+            break;
+        case 3: // C.LDSP
+            rd = ((inst >> 7) & 0x1f);
+            if (rd == 0)
+                return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+            rs1 = 2;
+            imm = (((inst >> 12) & 0x1) << 5) | (((inst >> 5) & 0x3) << 3) |
+                  (((inst >> 2) & 0x7) << 6);
+            res = cpuConvertToI(imm, rs1, 3, rd, 0x3);
+            break;
+        case 4:
+            rd = rs1 = ((inst >> 7) & 0x1f);
+            rs2 = ((inst >> 2) & 0x1f);
+            if (inst & (1 << 12)) {
+                if (rs2 != 0) { // C.ADD
+                    res = cpuConvertToR(0, rs2, rs1, 0, rd, 0x33);
+                } else {
+                    if (rs1 == 0) { // C.EBREAK
+                        res = 0x00100073;
+                    } else { // C.JALR
+                        res = cpuConvertToI(0, rs1, 0, 1, 0x67);
+                    }
+                }
+            } else {
+                if (rs2 != 0) { // C.MV
+                    res = cpuConvertToR(0, rs2, 0, 0, rd, 0x33);
+                } else { // C.JR
+                    if (rs1 == 0)
+                        return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+                    res = cpuConvertToI(0, rs1, 0, 0, 0x67);
+                }
+            }
+            break;
+        case 6: // C.SWSP
+            rs2 = ((inst >> 2) & 0x1f);
+            rs1 = 2;
+            imm = (((inst >> 9) & 0xf) << 2) | (((inst >> 7) & 0x3) << 6);
+            res = cpuConvertToS(imm, rs2, rs1, 2, 0x23);
+            break;
+        case 7: // C.SDSP
+            rs2 = ((inst >> 2) & 0x1f);
+            rs1 = 2;
+            imm = (((inst >> 10) & 0x7) << 3) | (((inst >> 7) & 0x7) << 6);
+            res = cpuConvertToS(imm, rs2, rs1, 3, 0x23);
+            break;
+        default:
+            return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+        }
+        break;
+    default:
+        return (Exception_t){EXC_ILLEGAL_INSTRUCTION, inst};
+    }
+    *dest = res;
+    return (Exception_t){EXC_NONE, 0};
+}
+
 void cpuStep(Cpu_t *cpu) {
     uint32_t inst;
     Exception_t exc = cpuFetch(&inst, cpu);
@@ -639,7 +929,14 @@ void cpuStep(Cpu_t *cpu) {
         trapEnter(cpu, exc);
         return;
     }
-    cpu->nextPc = cpu->pc + 4;
+    cpu->nextPc = cpu->pc + (((inst & 3) == 3) ? 4 : 2);
+    if ((inst & 3) != 3) {
+        exc = cpuExpandInstruction(&inst, inst);
+        if (exc.cause != EXC_NONE) {
+            trapEnter(cpu, exc);
+            return;
+        }
+    }
     exc = cpuExecute(cpu, inst);
     if (exc.cause != EXC_NONE) {
         trapEnter(cpu, exc);

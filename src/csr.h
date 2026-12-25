@@ -61,7 +61,7 @@
 #define MSTATUS_SXL (1ULL << 35)
 
 #define MTVEC_MODE 0x3ULL
-#define MEPC_MASK  (~0x3ULL)
+#define MEPC_MASK  (~0x1ULL)
 
 #define MIE_SSIE 0x2ULL
 #define MIE_MSIE 0x8ULL

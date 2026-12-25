@@ -66,7 +66,7 @@ Status_t csrRead(uint64_t *dest, Csr_t *csr, uint64_t addr) {
         break;
     case CSR_MISA:
         *dest = (1ULL << 63) | (1ULL << 20) | (1ULL << 18) | (1ULL << 12) | (1ULL << 8) |
-                (1ULL << 0); // 64 bits, U, S, M, I, A
+                (1ULL << 2) | (1ULL << 0); // 64 bits, U, S, M, I, C, A
         break;
     case CSR_MTVEC:
         *dest = csr->mtvec;

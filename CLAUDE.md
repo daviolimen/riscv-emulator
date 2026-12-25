@@ -79,7 +79,7 @@ Cada marco só fecha quando os testes correspondentes passam.
 9. **Linux** — bootar um kernel com initramfs até o shell
 10. (opcional) virtio-blk, F/D
 
-Marco atual: **6**
+Marco atual: **7**
 
 ## Diário de aprendizado
 
